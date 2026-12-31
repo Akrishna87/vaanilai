@@ -3,7 +3,6 @@
 
     <!-- Fetch forecasts, the wind field and storm feeds. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Only asked for when you tap "Use my location"; a city-level fix is all a forecast needs. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -16,7 +15,8 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Weather">
+        android:theme="@style/Theme.Weather"
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"

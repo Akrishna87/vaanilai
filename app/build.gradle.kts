@@ -4,10 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// CI passes its run number plus an offset so standalone builds stay above the former
-// monorepo Weather APK build 22 already installed by some users.
-val buildNumber = (System.getenv("VERSION_CODE") ?: "1").toInt() +
-    (System.getenv("VERSION_CODE_OFFSET") ?: "0").toInt()
+// CI passes its run number plus 22, so builds stay above the former monorepo's build 22.
+val buildNumber = (System.getenv("VERSION_CODE") ?: "1").toInt()
 
 android {
     namespace = "io.github.akrishna87.weather"
@@ -64,4 +62,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // Android's own org.json is only a stub in unit tests
 }
