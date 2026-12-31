@@ -131,7 +131,7 @@ fun SourcesScreen(vm: WeatherViewModel) {
                         "Weather and air-quality data by Open-Meteo.com (CC BY 4.0), from ECMWF, NOAA, DWD, Environment Canada, JMA, Météo-France, UK Met Office, CMA, BoM and Copernicus CAMS.",
                         "Forecast from MET Norway (api.met.no, CC BY 4.0).",
                         "US forecasts and alerts from the National Weather Service (public domain).",
-                        "Tropical cyclones from GDACS, the Global Disaster Alert and Coordination System (UN / European Commission JRC), and the NOAA National Hurricane Center.",
+                        "Tropical cyclones from GDACS, the Global Disaster Alert and Coordination System (UN / European Commission JRC), the NOAA National Hurricane Center and the US Joint Typhoon Warning Center.",
                         "Map outlines from Natural Earth (public domain).",
                     ).forEach {
                         Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 3.dp))

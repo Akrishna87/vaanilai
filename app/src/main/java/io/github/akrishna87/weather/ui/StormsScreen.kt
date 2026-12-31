@@ -108,7 +108,7 @@ fun StormsScreen(vm: WeatherViewModel) {
                             Text("🌤️", fontSize = 48.sp)
                             Text("No named storms right now", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                             Text(
-                                "Checked GDACS (every ocean) and the US National Hurricane Center. The wind map still shows strong winds wherever they are.",
+                                "Checked GDACS (every ocean), the US National Hurricane Center and the US Joint Typhoon Warning Center. The wind map still shows strong winds wherever they are.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 8.dp),
@@ -121,7 +121,8 @@ fun StormsScreen(vm: WeatherViewModel) {
             item {
                 Text(
                     "Sources: GDACS (UN / European Commission) for every ocean, with tracks and wind areas; NOAA National Hurricane Center " +
-                        "for the latest official figures in the Atlantic and East/Central Pacific. Categories use the Saffir–Simpson scale. " +
+                        "for the latest official figures in the Atlantic and East/Central Pacific; the US Joint Typhoon Warning Center for " +
+                        "every other ocean when GDACS is unreachable. Categories use the Saffir–Simpson scale. " +
                         "Always follow your national weather service's warnings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

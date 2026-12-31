@@ -62,6 +62,23 @@ data class StormsState(
     val updatedAt: Long = 0,
 )
 
+/** One feed's latest storms, kept for a few hours if it fails so a brief outage doesn't make a cyclone vanish. */
+private class LastStorms {
+    private var storms = emptyList<Storm>()
+    private var at = 0L
+
+    fun update(new: List<Storm>?): List<Storm> {
+        val now = System.currentTimeMillis()
+        if (new != null) {
+            storms = new
+            at = now
+        } else if (now - at > 6 * 3_600_000) {
+            storms = emptyList()
+        }
+        return storms
+    }
+}
+
 data class WindState(
     val loading: Boolean = false,
     val field: WindField? = null,
@@ -140,8 +157,9 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
     private var stormsJob: Job? = null
     private var windJob: Job? = null
     private var searchJob: Job? = null
-    private var lastGdacs = emptyList<Storm>()
-    private var lastNhc = emptyList<Storm>()
+    private val lastGdacs = LastStorms()
+    private val lastNhc = LastStorms()
+    private val lastJtwc = LastStorms()
     private var windRequest: GeoBox? = null
     private var weatherFor: Place? = null
 
@@ -221,7 +239,8 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         refreshStormsIfNeeded()
     }
 
-    /** Fetches the storms again if the last try failed (say the phone was offline) or is old. */
+    /** Fetches the storms again if the last try failed or was incomplete (say the phone was
+     *  offline, or GDACS alone didn't answer), or is old. */
     fun refreshStormsIfNeeded() {
         val s = _storms.value
         if (!s.loading && (s.error != null || s.warning != null || System.currentTimeMillis() - s.updatedAt > 5 * 60_000)) refreshStorms()
@@ -299,14 +318,18 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         stormsJob = viewModelScope.launch {
             val g = async { tracked("gdacs", "GDACS", "Tropical cyclones in every ocean, with tracks") { StormFeeds.gdacs() } }
             val n = async { tracked("nhc", "NOAA National Hurricane Center", "Atlantic & East/Central Pacific storms") { StormFeeds.nhc() } }
+            val j = async { tracked("jtwc", "US Joint Typhoon Warning Center", "Every ocean but the Atlantic, when GDACS is unreachable") { StormFeeds.jtwc() } }
             val gs = g.await()
             val ns = n.await()
-            // A feed that fails keeps its last storms, so a brief outage doesn't make a cyclone vanish.
-            if (gs != null) lastGdacs = gs
-            if (ns != null) lastNhc = ns
+            val gdacs = lastGdacs.update(gs)
+            val nhc = lastNhc.update(ns)
             val tracks = _storms.value.storms.associate { it.key to it.track }
-            val merged = StormFeeds.merge(lastGdacs, lastNhc).map { it.copy(track = tracks[it.key]) }
-            val failed = gs == null && ns == null
+            fun merged(jtwc: List<Storm>) = StormFeeds.merge(gdacs, nhc, jtwc).map { it.copy(track = it.track ?: tracks[it.key]) }
+            // Don't hold back the main list for the backup feed.
+            if (gs != null) _storms.update { it.copy(storms = merged(lastJtwc.update(null))) }
+            val js = j.await()
+            val merged = merged(lastJtwc.update(js))
+            val failed = gs == null && ns == null && js == null
             _storms.value = StormsState(
                 loading = false,
                 storms = merged,

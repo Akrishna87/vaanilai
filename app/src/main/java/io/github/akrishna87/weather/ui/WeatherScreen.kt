@@ -211,7 +211,7 @@ fun WeatherScreen(vm: WeatherViewModel, onOpenStorms: () -> Unit = {}) {
                 item {
                     Text(
                         "Forecasts: Open-Meteo (ECMWF, NOAA, DWD, Environment Canada, JMA, Météo-France, UK Met Office, CMA, BoM), " +
-                            "MET Norway, US National Weather Service. Air quality: Copernicus CAMS. Storms: GDACS, NOAA NHC.",
+                            "MET Norway, US National Weather Service. Air quality: Copernicus CAMS. Storms: GDACS, NOAA NHC, JTWC.",
                         style = MaterialTheme.typography.labelSmall,
                         color = OnSkyDim,
                         textAlign = TextAlign.Center,
