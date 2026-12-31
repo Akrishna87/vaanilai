@@ -98,7 +98,11 @@ def main(src, dst):
     pack((r for f in countries for r in rings(f["geometry"])), os.path.join(dst, "borders.bin"), 0.04)
 
     states = [f for f in load("ne_10m_admin_1_states_provinces.geojson") if f["properties"]["adm0_a3"] == "IND"]
-    pack((r for f in states for r in rings(f["geometry"])), os.path.join(dst, "states.bin"), 0.015)
+    # Natural Earth draws these two only up to the Line of Control, unlike India's official outline,
+    # so their own lines are left out (their names stay).
+    lined = [f for f in states if f["properties"]["name"] not in ("Jammu and Kashmir", "Ladakh")]
+    assert len(lined) == len(states) - 2
+    pack((r for f in lined for r in rings(f["geometry"])), os.path.join(dst, "states.bin"), 0.015)
 
     labels = []
     for f in countries:
