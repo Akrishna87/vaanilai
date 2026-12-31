@@ -44,14 +44,17 @@ Each new build installs as an update over the last one.
 - **Wind map**: thousands of particles drift with the wind, coloured by
   speed from calm blue to hurricane-force white, over a world map. You can:
   - pinch and drag to explore (it wraps around the date line);
-  - see major city names at country scale, with more places as you zoom in;
+  - read the map: country names, India's states and union territories (with
+    their borders) and cities appear as you zoom in, with more Indian towns
+    than elsewhere. Borders follow India's official map;
+  - jump to where your phone is with the location button;
   - use the **time slider** to step through the next 48 hours;
   - switch between **Wind** and **Gusts**;
   - tap anywhere to read the wind speed and direction at that spot.
 - **Named storms on the map**: each active tropical cyclone is drawn with a
   rotating spiral symbol, its **name** and category, and its track and wind areas.
-  Tap one for its details (wind, pressure, movement, distance from you)
-  and a link to the official advisory.
+  Tap one for its details (wind, pressure, movement, distance from you),
+  a replay of its path and a link to the official advisory.
 - **Storms**: a list of every active named storm in every ocean.
 - **Sources**: shows which data sources answered on the last refresh, how
   fast, and why any were skipped (for example "Only covers the USA"). The
@@ -67,7 +70,7 @@ Each new build installs as an update over the last one.
 | Tropical cyclones in every ocean, tracks and wind areas | [GDACS](https://www.gdacs.org) (UN / European Commission) | Free to use with credit |
 | Atlantic and East/Central Pacific storms | [NOAA National Hurricane Center](https://www.nhc.noaa.gov) | Public domain |
 | Every ocean but the Atlantic, as text warnings | [US Joint Typhoon Warning Center](https://www.metoc.navy.mil/jtwc/) | Public domain |
-| Coastlines, borders and city labels (bundled in the app) | [Natural Earth](https://www.naturalearthdata.com) | Public domain |
+| Coastlines, borders, Indian states and place names (bundled in the app) | [Natural Earth](https://www.naturalearthdata.com) | Public domain |
 
 ## A few honest notes
 
@@ -82,7 +85,7 @@ Each new build installs as an update over the last one.
 - The wind map asks Open-Meteo for about 150 grid points at a time, and the
   free service counts each point as one request. If you zoom and pan a lot,
   you may briefly see "Too many requests"; wait a minute and tap reload.
-- Location is used only when you tap **Use my location**, and only a rough,
+- Location is used only when you tap **Use my location** or the map's location button, and only a rough,
   city-level position is requested. Your place and settings stay on this
   phone and are left out of cloud backups.
 - Always follow your national weather service's warnings for decisions
@@ -96,9 +99,8 @@ This is a standard Gradle project (Kotlin, Jetpack Compose), built with JDK 17:
 ./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The map outlines in `app/src/main/assets` are made by `tools/pack_map.py`
-from Natural Earth's 1:50m data. See `tools/pack_cities.py` for the matching
-offline city data and how to regenerate it.
+The map outlines and place names in `app/src/main/assets` are made by
+`tools/pack_map.py` from Natural Earth data (see the script for the files).
 
 CI (`.github/workflows/weather-apk.yml`) builds the release APK on every push
 to this repo, signs it, and runs it on an Android 14

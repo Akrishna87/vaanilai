@@ -22,8 +22,15 @@ import kotlin.coroutines.resume
 
 /** The phone's rough position, without Google Play services. Needs ACCESS_COARSE_LOCATION. */
 object DeviceLocation {
-    @SuppressLint("MissingPermission")
+    /** Where the phone is, named with the phone's geocoder: for choosing the forecast place. */
     suspend fun find(context: Context): Place {
+        val at = position(context)
+        return describe(context, at.lat, at.lon)
+    }
+
+    /** Where the phone is (a fix up to 30 minutes old will do), without naming it. */
+    @SuppressLint("MissingPermission")
+    suspend fun position(context: Context): LatLon {
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         if (!LocationManagerCompat.isLocationEnabled(lm)) throw IOException("Location is turned off on this phone")
         val providers = buildList {
@@ -38,8 +45,8 @@ object DeviceLocation {
             .maxByOrNull { it.time }
         val fix = recent ?: withTimeoutOrNull(20_000) { firstFix(lm, providers - LocationManager.PASSIVE_PROVIDER) }
         ?: providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
-        ?: throw IOException("Couldn't find where you are; try searching for your town instead")
-        return describe(context, fix.latitude, fix.longitude)
+        ?: throw IOException("Couldn't get a location fix right now; check that location is on and try again")
+        return LatLon(fix.latitude, fix.longitude)
     }
 
     /**

@@ -94,6 +94,13 @@ open_until() { # open_until <dump name> <text to tap> <text expected after>: ret
   dump "$1"
   on_screen "$1" "$3" || fail "tapping '$2' didn't show '$3'"
 }
+in_app() { adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" | grep -q "$PKG"; }
+back_to_app() { # a blind tap can hit a link that opens the browser; come back to the app
+  in_app && return 0
+  echo "(a tap left the app; going back to it)"
+  adb shell am start -n "$PKG/.MainActivity" > /dev/null
+  sleep 3
+}
 crashed() {
   adb logcat -d > "$OUT/logcat.txt"
   grep -A3 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "$PKG"
@@ -114,12 +121,12 @@ echo "--- Choosing a place by searching"
 open_until search "Search for a place" "Town or city"
 tap search "Town or city"
 sleep 1
-adb shell input text "London"
+adb shell input text "Chennai"
 FOUND=""
 for i in $(seq 1 10); do
   sleep 2
   dump results
-  if on_screen results "United Kingdom"; then FOUND=1; break; fi
+  if on_screen results "Tamil Nadu"; then FOUND=1; break; fi
 done
 if [ -z "$FOUND" ]; then
   echo "::warning::Place search (Open-Meteo) couldn't be reached from the emulator; skipping the forecast checks."
@@ -130,7 +137,7 @@ if [ -z "$FOUND" ]; then
   sleep 1
 else
   shot 2-search
-  tap results "United Kingdom"
+  tap results "Tamil Nadu"
   for i in $(seq 1 15); do
     sleep 2
     dump weather
@@ -177,6 +184,32 @@ sleep 6
 shot 7-wind-map-moved
 crashed && fail "the app crashed while moving the map (see logcat.txt)"
 
+echo "--- The map's location button goes to where the phone is"
+adb shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION || true
+adb emu geo fix 80.2707 13.0827 > /dev/null || true # Chennai (longitude first)
+sleep 2
+dump locate
+if on_screen locate "Go to my current location"; then
+  tap locate "Go to my current location"
+else
+  # The animated map often can't be dumped; the button is near the top right.
+  read -r W H < <(adb shell wm size | grep -o "[0-9]*x[0-9]*" | tail -1 | tr x ' ')
+  adb shell input tap $((W * 77 / 100)) $((H * 86 / 1000))
+fi
+# Like a real GPS, keep reporting the position while the app asks for it.
+for i in $(seq 1 20); do
+  adb emu geo fix 80.2707 13.0827 > /dev/null || true
+  sleep 1
+  sources_log | grep -q "went to your location" && break
+done
+shot 7b-my-location
+if sources_log | grep -q "went to your location"; then
+  echo "$(sources_log | grep "went to your location" | tail -1)"
+else
+  echo "::warning::The map's location button didn't find the emulator's location"
+fi
+crashed && fail "the app crashed going to the current location (see logcat.txt)"
+
 echo "--- Storms"
 dump wind
 tab wind "Storms"
@@ -190,7 +223,31 @@ if on_screen storms "Show on wind map"; then
   sleep 12
   dump storm-map
   shot 9-storm-on-map
+  # Replay the storm's path (the card shows a Play path button when GDACS has its track).
+  PLAYED=""
+  if on_screen storm-map "Play path"; then
+    tap storm-map "Play path"; PLAYED=1
+  elif [ ! -s "$OUT/storm-map.xml" ]; then
+    # The animated map often can't be dumped; on a phone this size the button sits here on the storm card.
+    read -r W H < <(adb shell wm size | grep -o "[0-9]*x[0-9]*" | tail -1 | tr x ' ')
+    adb shell input tap $((W * 24 / 100)) $((H * 690 / 1000)); PLAYED=1
+  fi
+  if [ -n "$PLAYED" ] && { sleep 2; ! in_app; }; then
+    # No Play path button (a storm without a GDACS track): the tap hit the Advisory link instead.
+    back_to_app; PLAYED=""
+  fi
+  if [ -n "$PLAYED" ]; then
+    sleep 2
+    shot 9b-path-replay-start
+    sleep 3
+    shot 9c-path-replay-later
+    crashed && fail "the app crashed replaying a storm's path (see logcat.txt)"
+    echo "Replayed the storm's path"
+  else
+    echo "(no Play path button on screen to try)"
+  fi
   crashed && fail "the app crashed showing a storm on the map (see logcat.txt)"
+  back_to_app
   dump tabs2
   tab tabs2 "Sources"
 else

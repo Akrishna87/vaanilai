@@ -1,10 +1,15 @@
 package io.github.akrishna87.weather.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,11 +30,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cyclone
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,13 +69,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import io.github.akrishna87.weather.FINDING_YOU
 import io.github.akrishna87.weather.MapCamera
 import io.github.akrishna87.weather.WeatherViewModel
 import io.github.akrishna87.weather.data.GeoBox
 import io.github.akrishna87.weather.data.LatLon
-import io.github.akrishna87.weather.data.MapCity
-import io.github.akrishna87.weather.data.Place
+import io.github.akrishna87.weather.data.MapLabel
 import io.github.akrishna87.weather.data.Storm
+import io.github.akrishna87.weather.data.TrackPoint
 import io.github.akrishna87.weather.data.Units
 import io.github.akrishna87.weather.data.WindField
 import io.github.akrishna87.weather.data.WorldOutline
@@ -108,11 +117,32 @@ fun WindMapScreen(vm: WeatherViewModel) {
     val place by vm.place.collectAsState()
     val units by vm.units.collectAsState()
     val focus by vm.focus.collectAsState()
+    val myLocation by vm.myLocation.collectAsState()
+    val mapLocating by vm.mapLocating.collectAsState()
+    val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.goToMyLocation() else vm.mapLocationDenied()
+    }
+    val locateMe = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            vm.goToMyLocation()
+        } else {
+            askLocation.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+    // An error about finding you fades after a few seconds.
+    LaunchedEffect(mapLocating) {
+        if (mapLocating != null && mapLocating != FINDING_YOU) {
+            kotlinx.coroutines.delay(5_000)
+            vm.clearMapLocating()
+        }
+    }
 
     var size by remember { mutableStateOf(IntSize.Zero) }
     var world by remember { mutableStateOf<WorldOutline?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
     var probe by remember { mutableStateOf<Pair<LatLon, FloatArray?>?>(null) }
+    // A storm's path being replayed: its key and the frame time the replay started.
+    var replay by remember { mutableStateOf<Pair<String, Long>?>(null) }
     val frame = remember { mutableLongStateOf(0L) }
     val particles = remember(density) { Particles(density) }
     val painter = remember(density) { MapPainter(density) }
@@ -128,7 +158,7 @@ fun WindMapScreen(vm: WeatherViewModel) {
             val p = place
             cam.lon = p?.lon ?: 80.0
             cam.lat = p?.lat ?: 15.0
-            cam.ppd = size.width / 60f
+            cam.ppd = size.width / 40f
             cam.lat = clampLat(cam.lat, cam.ppd, size)
         }
     }
@@ -168,6 +198,7 @@ fun WindMapScreen(vm: WeatherViewModel) {
                     particles.step(f, hourIndex(cam, f), cam.gusts, viewBox(cam, size), cam.ppd, size, dt / 16f)
                 }
                 frame.longValue = t
+                replay?.let { (_, start) -> if (t - start > REPLAY_MS + 1_500) replay = null }
             }
         }
     }
@@ -211,18 +242,16 @@ fun WindMapScreen(vm: WeatherViewModel) {
                     }
                 },
         ) {
-            val frameMs = frame.longValue // redraw every frame
+            frame.longValue // redraw every frame
             if (cam.ppd <= 0f) return@Canvas
             painter.drawBase(this, cam, world)
             if (field != null) painter.drawHeat(this, cam, field, hourIndex(cam, field), cam.gusts)
             painter.drawCoasts(this, cam, world)
             particles.draw(this, cam)
-            world?.let { painter.drawCities(this, cam, it.cities, place) }
-            if (storms.isNotEmpty()) {
-                val stormFrameMs = if (ValueAnimator.areAnimatorsEnabled()) frameMs else 0L
-                painter.drawStorms(this, cam, storms, selected, stormFrameMs)
-            }
+            painter.drawLabels(this, cam, world, place?.let { LatLon(it.lat, it.lon) }, place?.name)
+            painter.drawStorms(this, cam, storms, selected, frame.longValue, replay)
             place?.let { painter.drawPlace(this, cam, LatLon(it.lat, it.lon), it.name) }
+            myLocation?.let { painter.drawMe(this, cam, it) }
             probe?.let { painter.drawProbe(this, cam, it.first) }
         }
 
@@ -241,13 +270,20 @@ fun WindMapScreen(vm: WeatherViewModel) {
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (place != null) {
-                    MapButton(onClick = { vm.showPlaceOnMap() }) { Icon(Icons.Outlined.MyLocation, "Go to my place") }
-                }
+                MapButton(onClick = locateMe) { Icon(Icons.Outlined.MyLocation, "Go to my current location") }
                 MapButton(onClick = {
                     if (size.width > 0) vm.requestWind(viewBox(cam, size), force = true)
                     vm.refreshStorms()
                 }) { Icon(Icons.Outlined.Refresh, "Reload wind and storms") }
+            }
+            mapLocating?.let { msg ->
+                MapPill {
+                    if (msg == FINDING_YOU) {
+                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                        Text("  ")
+                    }
+                    Text(msg)
+                }
             }
             if (wind.loading || stormsState.loading) {
                 MapPill { CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White); Text("  Loading ${if (wind.loading) "wind" else "storms"}…") }
@@ -273,7 +309,28 @@ fun WindMapScreen(vm: WeatherViewModel) {
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp)) {
             val s = storms.firstOrNull { it.key == selected }
-            if (s != null) StormSheet(s, units, place?.let { LatLon(it.lat, it.lon) }) { selected = null }
+            if (s != null) {
+                StormSheet(
+                    s, units, place?.let { LatLon(it.lat, it.lon) },
+                    replaying = replay?.first == s.key,
+                    onPlay = {
+                        // Frame the whole path, then replay it.
+                        val pts = replayPath(s)
+                        if (pts.size >= 2 && size.width > 0) {
+                            val lons = pts.map { it.lon }
+                            val lats = pts.map { it.lat }
+                            val spanLon = (lons.max() - lons.min()) * 1.4 + 4
+                            val spanLat = (lats.max() - lats.min()) * 1.4 + 4
+                            cam.lon = (lons.max() + lons.min()) / 2
+                            cam.ppd = minOf(size.width / spanLon, size.height * 0.55 / spanLat).toFloat()
+                                .coerceIn(size.width / 360f, size.width / 3f)
+                            cam.lat = clampLat((lats.max() + lats.min()) / 2 - 0.15 * size.height / cam.ppd, cam.ppd, size)
+                            particles.clear()
+                        }
+                        replay = s.key to frame.longValue
+                    },
+                ) { selected = null }
+            }
             if (field != null && field.times.size > 1) TimeSlider(cam, field)
             Legend(units, cam.gusts)
         }
@@ -281,6 +338,22 @@ fun WindMapScreen(vm: WeatherViewModel) {
 }
 
 private val TIME = DateTimeFormatter.ofPattern("EEE HH:mm")
+
+/** How long a storm's path replay takes. */
+private const val REPLAY_MS = 7_000L
+
+/**
+ * The positions a replay moves through: the observed track, then the forecast. Longitudes run on
+ * past ±180 where the path crosses the date line.
+ */
+private fun replayPath(s: Storm): List<TrackPoint> {
+    val pts = s.track?.points.orEmpty()
+    var lon = s.lon
+    return (pts.filterNot { it.forecast } + pts.filter { it.forecast }).map { p ->
+        lon += normLon(p.lon - lon)
+        p.copy(lon = lon)
+    }
+}
 
 @Composable
 private fun TimeSlider(cam: MapCamera, field: WindField) {
@@ -341,16 +414,24 @@ private fun Legend(units: Units, gusts: Boolean) {
 }
 
 @Composable
-private fun StormSheet(s: Storm, units: Units, you: LatLon?, onClose: () -> Unit) {
+private fun StormSheet(s: Storm, units: Units, you: LatLon?, replaying: Boolean, onPlay: () -> Unit, onClose: () -> Unit) {
     val ctx = LocalContext.current
     Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             StormHeader(s) { IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Close") } }
             StormMetrics(s, units, you, Modifier.padding(top = 12.dp))
             StormFacts(s, units)
-            s.link?.let { url ->
-                TextButton(onClick = { openLink(ctx, url) }, contentPadding = PaddingValues(0.dp)) {
-                    Text("Official advisory (${s.sources.joinToString(" + ")}) →")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                if (replayPath(s).size >= 2) {
+                    FilledTonalButton(onClick = onPlay, enabled = !replaying) {
+                        Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (replaying) "Playing…" else "Play path")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
+                s.link?.let { url ->
+                    TextButton(onClick = { openLink(ctx, url) }) { Text("Advisory (${s.sources.joinToString(" + ")}) →") }
                 }
             }
         }
@@ -543,19 +624,37 @@ private class MapPainter(private val density: Float) {
         color = 0xFFFFFFFF.toInt(); textSize = 13f * density; typeface = Typeface.DEFAULT_BOLD
     }
     private val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE5E7EB.toInt(); textSize = 11f * density }
-    private val cityText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFE5EDF7.toInt()
-        textSize = 11f * density
-        setShadowLayer(2f * density, 0f, 0f, 0xFF07101C.toInt())
-    }
     private val labelBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC0B1220.toInt() }
+    private val stateLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x80FCD34D.toInt(); style = Paint.Style.STROKE }
+    private var stateDashPpd = 0f
+
+    // Place names: countries in spaced capitals, Indian states in amber italics, cities with a dot.
+    private val countryText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xD0FFFFFF.toInt(); textSize = 11.5f * density; typeface = Typeface.DEFAULT_BOLD
+        letterSpacing = 0.14f; textAlign = Paint.Align.CENTER
+    }
+    private val stateText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xEEFDE68A.toInt(); textSize = 10.5f * density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC); textAlign = Paint.Align.CENTER
+    }
+    private val cityText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2FFFFFF.toInt(); textSize = 11f * density }
+    private val capitalText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt(); textSize = 11.5f * density; typeface = Typeface.DEFAULT_BOLD
+    }
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cityDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+    private val cityRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt(); style = Paint.Style.STROKE; strokeWidth = 1.5f * density
+    }
+
+    private class PlacedLabel(val label: MapLabel, val x: Float, val y: Float)
+    private var placed: List<PlacedLabel> = emptyList()
+    private val layoutKey = FloatArray(5) { Float.NaN }
     private val rect = RectF()
     private val path = android.graphics.Path()
 
     private var heat: Bitmap? = null
     private var heatKey: Triple<WindField, Int, Boolean>? = null
-    private var cityKey: Pair<CityLabelViewport, Place?>? = null
-    private var cityLabels = emptyList<CityLabel>()
 
     fun drawBase(s: DrawScope, cam: MapCamera, world: WorldOutline?) {
         val c = s.drawContext.canvas.nativeCanvas
@@ -569,10 +668,123 @@ private class MapPainter(private val density: Float) {
         val c = s.drawContext.canvas.nativeCanvas
         coast.strokeWidth = 1f * density / cam.ppd
         border.strokeWidth = 0.8f * density / cam.ppd
+        // India's state and union territory borders, once zoomed in to about country level.
+        val showStates = cam.ppd / density >= 4f
+        if (showStates && stateDashPpd != cam.ppd) {
+            stateLine.strokeWidth = 0.9f * density / cam.ppd
+            stateLine.pathEffect = DashPathEffect(floatArrayOf(4f * density / cam.ppd, 3f * density / cam.ppd), 0f)
+            stateDashPpd = cam.ppd
+        }
         forEachCopy(s, cam) {
+            if (showStates) c.drawPath(world.states, stateLine)
             c.drawPath(world.land, coast)
             c.drawPath(world.borders, border)
         }
+    }
+
+    private fun paintFor(kind: MapLabel.Kind) = when (kind) {
+        MapLabel.Kind.Country -> countryText
+        MapLabel.Kind.State -> stateText
+        MapLabel.Kind.Capital -> capitalText
+        MapLabel.Kind.City -> cityText
+    }
+
+    private fun textOf(l: MapLabel) = if (l.kind == MapLabel.Kind.Country) l.name.uppercase() else l.name
+
+    /**
+     * Country, state and city names. More appear as you zoom in (each has its own zoom level, and
+     * India's cities appear earlier than elsewhere); the most important are placed first and any
+     * that would overlap one already placed are left out. Re-laid out only when the view moves.
+     */
+    fun drawLabels(s: DrawScope, cam: MapCamera, world: WorldOutline?, you: LatLon?, youName: String?) {
+        val labels = world?.labels ?: return
+        val w = s.size.width
+        val h = s.size.height
+        if (layoutKey[0] != cam.lon.toFloat() || layoutKey[1] != cam.lat.toFloat() || layoutKey[2] != cam.ppd ||
+            layoutKey[3] != w || layoutKey[4] != h || layoutFor != you
+        ) {
+            layoutKey[0] = cam.lon.toFloat(); layoutKey[1] = cam.lat.toFloat(); layoutKey[2] = cam.ppd
+            layoutKey[3] = w; layoutKey[4] = h
+            layoutFor = you
+            val zoom = cam.ppd / density
+            placed = layoutLabels(s, cam, labels.sortedBy { priority(it, zoom) }, you, youName)
+        }
+        val c = s.drawContext.canvas.nativeCanvas
+        for (p in placed) {
+            val paint = paintFor(p.label.kind)
+            when (p.label.kind) {
+                MapLabel.Kind.Country, MapLabel.Kind.State -> haloText(c, textOf(p.label), p.x, p.y, paint)
+                MapLabel.Kind.Capital, MapLabel.Kind.City -> {
+                    if (p.label.kind == MapLabel.Kind.Capital) c.drawCircle(p.x, p.y, 3.5f * density, cityRing)
+                    c.drawCircle(p.x, p.y, 2f * density, cityDot)
+                    haloText(c, p.label.name, p.x + 6f * density, p.y + paint.textSize * 0.35f, paint)
+                }
+            }
+        }
+    }
+
+    /**
+     * Which names win when they'd overlap: capitals and the very biggest cities, then countries,
+     * then states, then other cities, each by its zoom level. A country's own name steps back once
+     * you're zoomed well in on it, so its states can be named.
+     */
+    private fun priority(l: MapLabel, zoom: Float): Float = when (l.kind) {
+        MapLabel.Kind.Capital -> l.minZoom
+        MapLabel.Kind.Country -> if (zoom > l.minZoom * 6) 50f + l.minZoom else l.minZoom
+        MapLabel.Kind.State -> 3.5f + l.minZoom / 100f
+        MapLabel.Kind.City -> if (l.minZoom <= 1.5f) l.minZoom else 3.6f + l.minZoom
+    }
+
+    private var layoutFor: LatLon? = null
+
+    private fun layoutLabels(s: DrawScope, cam: MapCamera, labels: List<MapLabel>, you: LatLon?, youName: String?): List<PlacedLabel> {
+        val zoom = cam.ppd / density
+        val w = s.size.width
+        val h = s.size.height
+        val pad = 3f * density
+        val taken = ArrayList<RectF>()
+        val out = ArrayList<PlacedLabel>()
+        // Your place's marker and name (drawn separately) come first; the city of the same name is left out.
+        if (you != null && youName != null) {
+            val px = x(cam, s, you.lon + Math.round((cam.lon - you.lon) / 360.0) * 360.0)
+            val py = y(cam, s, you.lat)
+            taken += RectF(px - 6f * density, py - 8f * density, px + 10f * density + small.measureText(youName), py + 8f * density)
+        }
+        for (l in labels) {
+            if (l.minZoom > zoom) continue
+            if (you != null && abs(l.lat - you.lat) < 0.25 && abs(l.lon - you.lon) < 0.25 &&
+                (l.kind == MapLabel.Kind.City || l.kind == MapLabel.Kind.Capital)
+            ) continue
+            // The copy of the world nearest the middle of the view.
+            val lon = l.lon + Math.round((cam.lon - l.lon) / 360.0) * 360.0
+            val px = x(cam, s, lon)
+            val py = y(cam, s, l.lat)
+            if (px < -60f * density || px > w + 60f * density || py < 0f || py > h) continue
+            val paint = paintFor(l.kind)
+            if (l.width < 0f) l.width = paint.measureText(textOf(l))
+            val th = paint.textSize
+            val r = when (l.kind) {
+                MapLabel.Kind.Country, MapLabel.Kind.State -> RectF(px - l.width / 2, py - th * 0.85f, px + l.width / 2, py + th * 0.25f)
+                else -> RectF(px - 4f * density, py - th * 0.6f, px + 6f * density + l.width, py + th * 0.55f)
+            }
+            r.inset(-pad, -pad)
+            if (taken.any { RectF.intersects(it, r) }) continue
+            taken += r
+            out += PlacedLabel(l, px, py)
+            if (out.size >= 160) break
+        }
+        return out
+    }
+
+    /** Text with a dark outline, so it reads over the particles and the colour wash. */
+    private fun haloText(c: android.graphics.Canvas, text: String, x: Float, y: Float, paint: Paint) {
+        halo.set(paint)
+        halo.style = Paint.Style.STROKE
+        halo.strokeWidth = 3f * density
+        halo.strokeJoin = Paint.Join.ROUND
+        halo.color = 0xC0060B14.toInt()
+        c.drawText(text, x, y, halo)
+        c.drawText(text, x, y, paint)
     }
 
     /** Applies the degrees → pixels transform once for each world copy in view. */
@@ -596,29 +808,6 @@ private class MapPainter(private val density: Float) {
 
     private fun x(cam: MapCamera, s: DrawScope, lon: Double) = ((lon - cam.lon) * cam.ppd + s.size.width / 2).toFloat()
     private fun y(cam: MapCamera, s: DrawScope, lat: Double) = ((cam.lat - lat) * cam.ppd + s.size.height / 2).toFloat()
-
-    fun drawCities(s: DrawScope, cam: MapCamera, cities: List<MapCity>, place: Place?) {
-        val view = CityLabelViewport(cam.lon, cam.lat, cam.ppd, s.size.width, s.size.height)
-        val key = view to place
-        if (cityKey != key) {
-            cityKey = key
-            val reserved = place?.let {
-                val x = view.x(it.lon)
-                val y = view.y(it.lat)
-                LabelBounds(
-                    x - 7f * density, y - 9f * density,
-                    x + 11f * density + small.measureText(it.name), y + 7f * density,
-                )
-            }
-            cityLabels = layoutCityLabels(cities, view, density, reserved, cityText::measureText)
-        }
-        val c = s.drawContext.canvas.nativeCanvas
-        dot.color = cityText.color
-        for (city in cityLabels) {
-            c.drawCircle(city.x, city.y, 2f * density, dot)
-            c.drawText(city.name, city.textX, city.y + 3f * density, cityText)
-        }
-    }
 
     /** A soft colour wash of wind speed under the particles, so storms stand out at a glance. */
     fun drawHeat(s: DrawScope, cam: MapCamera, f: WindField, hour: Int, gusts: Boolean) {
@@ -657,8 +846,9 @@ private class MapPainter(private val density: Float) {
         return Math.round((viewMid - boxMid) / 360.0) * 360.0
     }
 
-    fun drawStorms(s: DrawScope, cam: MapCamera, storms: List<Storm>, selected: String?, frameMs: Long) {
+    fun drawStorms(s: DrawScope, cam: MapCamera, storms: List<Storm>, selected: String?, timeMs: Long, replay: Pair<String, Long>?) {
         val c = s.drawContext.canvas.nativeCanvas
+        val spinMs = if (ValueAnimator.areAnimatorsEnabled()) timeMs else 0L // still, when the phone has animations off
         val view = viewOf(s, cam)
         for (storm in storms) {
             val track = storm.track
@@ -681,8 +871,104 @@ private class MapPainter(private val density: Float) {
                         c.drawCircle(x(cam, s, lon), y(cam, s, p.lat), 2.5f * density, dot)
                     }
                 }
-                drawStormMarker(c, x(cam, s, storm.lon + shift), y(cam, s, storm.lat), storm, storm.key == selected, frameMs)
+                val replaying = replay?.first == storm.key
+                if (replaying) {
+                    drawReplay(c, cam, s, storm, shift, ((timeMs - replay!!.second).toFloat() / REPLAY_MS).coerceIn(0f, 1f), spinMs)
+                } else {
+                    val cx = x(cam, s, storm.lon + shift)
+                    val cy = y(cam, s, storm.lat)
+                    drawSwirl(c, cx, cy, swirlRadius(cam), storm, spinMs)
+                    drawStormMarker(c, cx, cy, storm, storm.key == selected)
+                }
             }
+        }
+    }
+
+    /** How big a storm's cloud swirl is drawn: about 3.5° across its arms, within sensible limits. */
+    private fun swirlRadius(cam: MapCamera) = (3.5f * cam.ppd).coerceIn(30f * density, 150f * density)
+
+    private val armPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    /**
+     * A spinning cyclone: cloud bands spiralling into a clear eye, turning anticlockwise north of
+     * the equator and clockwise south of it (as real ones do), faster for stronger storms, with a
+     * pulsing glow in the storm's strength colour.
+     */
+    private fun drawSwirl(c: android.graphics.Canvas, cx: Float, cy: Float, radius: Float, storm: Storm, timeMs: Long) {
+        val color = stormColor(storm.category)
+        val north = storm.lat >= 0
+        val dir = if (north) -1.0 else 1.0 // screen y points down, so negative is anticlockwise
+        val turnsPerSecond = 0.12 + 0.05 * ((storm.category ?: 0).coerceAtLeast(0))
+        val angle0 = dir * (timeMs / 1000.0) * turnsPerSecond * 2 * Math.PI
+
+        // Pulsing glow.
+        val pulse = (0.5 + 0.5 * sin(timeMs / 600.0)).toFloat()
+        haloPaint.color = color
+        haloPaint.alpha = (40 + 40 * pulse).toInt()
+        c.drawCircle(cx, cy, radius * (0.55f + 0.1f * pulse), haloPaint)
+
+        // Four cloud bands, each a logarithmic spiral that fades and thins towards its outer end.
+        val segments = 14
+        for (arm in 0 until 4) {
+            val start = angle0 + arm * Math.PI / 2
+            var px = 0f
+            var py = 0f
+            for (k in 0..segments) {
+                val f = k / segments.toFloat() // 0 at the eye wall, 1 at the outer end
+                val r = radius * (0.16f + 0.84f * f * f)
+                // Bands trail behind the spin: the further out, the further round.
+                val a = start - dir * f * 2.6
+                val qx = cx + (r * cos(a)).toFloat()
+                val qy = cy + (r * sin(a)).toFloat()
+                if (k > 0) {
+                    armPaint.color = 0xFFFFFFFF.toInt()
+                    armPaint.alpha = (210 * (1 - f) + 25).toInt()
+                    armPaint.strokeWidth = radius * (0.16f * (1 - f) + 0.03f)
+                    c.drawLine(px, py, qx, qy, armPaint)
+                }
+                px = qx; py = qy
+            }
+        }
+        // The eye: a dark centre ringed in the storm's colour.
+        dot.color = 0xCC0B1220.toInt()
+        c.drawCircle(cx, cy, radius * 0.11f, dot)
+    }
+
+    /** A storm's path replayed: the track so far, and the storm moving along it with its date. */
+    private fun drawReplay(c: android.graphics.Canvas, cam: MapCamera, s: DrawScope, storm: Storm, shift: Double, progress: Float, spinMs: Long) {
+        val pts = replayPath(storm)
+        if (pts.size < 2) return
+        val pos = progress * (pts.size - 1)
+        val i = pos.toInt().coerceAtMost(pts.size - 2)
+        val t = pos - i
+        val lon = pts[i].lon + (pts[i + 1].lon - pts[i].lon) * t + shift
+        val lat = pts[i].lat + (pts[i + 1].lat - pts[i].lat) * t
+        // The path travelled so far.
+        path.reset()
+        for (k in 0..i) {
+            val px = x(cam, s, pts[k].lon + shift)
+            val py = y(cam, s, pts[k].lat)
+            if (k == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        val cx = x(cam, s, lon)
+        val cy = y(cam, s, lat)
+        path.lineTo(cx, cy)
+        trackPaint.color = 0xFFFFFFFF.toInt()
+        c.drawPath(path, trackPaint)
+        // The storm, at its strength then: the swirl grows as it moves along.
+        drawSwirl(c, cx, cy, swirlRadius(cam) * (0.6f + 0.4f * progress), storm, spinMs)
+        drawStormMarker(c, cx, cy, storm, selected = true)
+        // When it was there.
+        val nearest = pts[if (t < 0.5f) i else i + 1]
+        val whenText = (nearest.label?.let { feedTime(it) ?: it } ?: "") + if (nearest.forecast) " (forecast)" else ""
+        if (whenText.isNotBlank()) {
+            val tw = small.measureText(whenText)
+            rect.set(cx - tw / 2 - 8 * density, cy + 18 * density, cx + tw / 2 + 8 * density, cy + 18 * density + small.textSize + 10 * density)
+            c.drawRoundRect(rect, 8 * density, 8 * density, labelBg)
+            small.textAlign = Paint.Align.CENTER
+            c.drawText(whenText, cx, cy + 18 * density + small.textSize + 4 * density, small)
+            small.textAlign = Paint.Align.LEFT
         }
     }
 
@@ -707,29 +993,15 @@ private class MapPainter(private val density: Float) {
         return l
     }
 
-    /** Only the arms rotate; the marker centre and label stay anchored to the storm's position. */
-    private fun drawStormMarker(
-        c: android.graphics.Canvas, cx: Float, cy: Float, storm: Storm, selected: Boolean, frameMs: Long,
-    ) {
+    /** A storm's eye wall and its name label (the spinning bands come from [drawSwirl]). */
+    private fun drawStormMarker(c: android.graphics.Canvas, cx: Float, cy: Float, storm: Storm, selected: Boolean) {
         val r = (if (selected) 14f else 11f) * density
         val color = stormColor(storm.category)
         stormStroke.color = color
         dot.color = color
-        c.drawCircle(cx, cy, r * 0.45f, dot)
-        c.drawCircle(cx, cy, r * 0.8f, stormStroke)
-        val spin = cycloneSpinDirection(storm.lat)
-        val phase = cycloneSpinPhase(frameMs, spin)
-        for (arm in 0..1) {
-            path.reset()
-            val a0 = arm * Math.PI + phase
-            path.moveTo(cx + (r * 0.8f * cos(a0)).toFloat(), cy + (r * 0.8f * sin(a0)).toFloat())
-            for (step in 1..6) {
-                val a = a0 + spin * step * 0.35
-                val rr = r * (0.8f + step * 0.18f)
-                path.lineTo(cx + (rr * cos(a)).toFloat(), cy + (rr * sin(a)).toFloat())
-            }
-            c.drawPath(path, stormStroke)
-        }
+        // The spinning cloud bands are drawn by drawSwirl; this is the eye wall in the storm's colour.
+        c.drawCircle(cx, cy, r * 0.3f, dot)
+        c.drawCircle(cx, cy, r * 0.65f, stormStroke)
         if (selected) {
             stormStroke.alpha = 120
             c.drawCircle(cx, cy, r * 2.2f, stormStroke)
@@ -756,7 +1028,22 @@ private class MapPainter(private val density: Float) {
             c.drawCircle(px, py, 5f * density, dot)
             dot.color = 0xFF0EA5E9.toInt()
             c.drawCircle(px, py, 3.5f * density, dot)
-            c.drawText(name, px + 8 * density, py + 4 * density, small)
+            haloText(c, name, px + 8 * density, py + 4 * density, small)
+        }
+    }
+
+    /** "You are here": a blue dot with a white ring and a soft halo, like other map apps. */
+    fun drawMe(s: DrawScope, cam: MapCamera, at: LatLon) {
+        val c = s.drawContext.canvas.nativeCanvas
+        for (k in copies(viewOf(s, cam))) {
+            val px = x(cam, s, at.lon + k * 360)
+            val py = y(cam, s, at.lat)
+            dot.color = 0x4D3B82F6
+            c.drawCircle(px, py, 16f * density, dot)
+            dot.color = 0xFFFFFFFF.toInt()
+            c.drawCircle(px, py, 8f * density, dot)
+            dot.color = 0xFF2563EB.toInt()
+            c.drawCircle(px, py, 6f * density, dot)
         }
     }
 
