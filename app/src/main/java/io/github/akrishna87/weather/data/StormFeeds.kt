@@ -1,5 +1,8 @@
 package io.github.akrishna87.weather.data
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
@@ -16,17 +19,25 @@ import java.util.Locale
  */
 object StormFeeds {
     private const val GDACS = "https://www.gdacs.org/gdacsapi/api"
+    private const val GDACS_TIMEOUT_MS = 30_000
 
     suspend fun gdacs(): List<Storm> {
         val today = LocalDate.now(ZoneOffset.UTC)
         val search = "$GDACS/events/geteventlist/SEARCH?eventlist=TC&alertlevel=Green;Orange;Red" +
             "&fromDate=${today.minusDays(14)}&toDate=${today.plusDays(1)}"
+        // GDACS can take many seconds to start answering, so it gets longer than the usual timeout.
         val text = try {
-            Http.get(search)
+            Http.get(search, timeoutMs = GDACS_TIMEOUT_MS)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // The map's own list of current events, in the same format.
-            Http.get("$GDACS/events/geteventlist/MAP?eventtypes=TC")
+            Http.get("$GDACS/events/geteventlist/MAP?eventtypes=TC", timeoutMs = GDACS_TIMEOUT_MS)
         }
+        return withContext(Dispatchers.Default) { parseGdacs(text) }
+    }
+
+    internal fun parseGdacs(text: String): List<Storm> {
         if (text.isBlank()) return emptyList() // GDACS answers an empty body when nothing matches
         val features = JSONObject(text).optJSONArray("features") ?: return emptyList()
         val cutoff = LocalDateTime.now(ZoneOffset.UTC).minusHours(36)
@@ -87,7 +98,13 @@ object StormFeeds {
 
     /** A storm's observed and forecast track, plus its wind areas, from GDACS. */
     suspend fun track(geometryUrl: String): StormTrack {
-        val fc = JSONObject(Http.get(geometryUrl))
+        // The address comes from the feed; Android refuses plain http.
+        val text = Http.get(geometryUrl.replaceFirst("http://", "https://"), timeoutMs = GDACS_TIMEOUT_MS)
+        return withContext(Dispatchers.Default) { parseTrack(text) }
+    }
+
+    internal fun parseTrack(text: String): StormTrack {
+        val fc = JSONObject(text)
         val features = fc.optJSONArray("features") ?: JSONArray()
         val lines = ArrayList<List<LatLon>>()
         val points = ArrayList<TrackPoint>()
@@ -119,9 +136,12 @@ object StormFeeds {
         // the centres of those areas mark the track.
         if (points.size <= 1) {
             for (area in areas) {
+                if (area.size < 3) continue
                 val spanLat = area.maxOf { it.lat } - area.minOf { it.lat }
-                if (area.size < 3 || spanLat > 15) continue // skip forecast cones and other big shapes
-                val c = LatLon(area.sumOf { it.lat } / area.size, area.sumOf { it.lon } / area.size)
+                if (spanLat > 15) continue // skip forecast cones and other big shapes
+                // Average longitudes as offsets from the first, so areas across the date line work.
+                val lon0 = area[0].lon
+                val c = LatLon(area.sumOf { it.lat } / area.size, normLon(lon0 + area.sumOf { normLon(it.lon - lon0) } / area.size))
                 if (points.none { kotlin.math.abs(it.lat - c.lat) < 0.25 && kotlin.math.abs(it.lon - c.lon) < 0.25 }) {
                     points += TrackPoint(c.lat, c.lon, null, forecast = false)
                 }

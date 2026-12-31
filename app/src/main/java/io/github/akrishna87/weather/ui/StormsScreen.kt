@@ -91,7 +91,7 @@ fun StormsScreen(vm: WeatherViewModel) {
                     else IconButton(onClick = vm::refreshStorms) { Icon(Icons.Outlined.Refresh, "Refresh storms") }
                 }
             }
-            state.error?.let { err ->
+            (state.error ?: state.warning)?.let { err ->
                 item {
                     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.errorContainer) {
                         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -101,7 +101,7 @@ fun StormsScreen(vm: WeatherViewModel) {
                     }
                 }
             }
-            if (!state.loading && state.error == null && state.storms.isEmpty()) {
+            if (!state.loading && state.error == null && state.warning == null && state.storms.isEmpty()) {
                 item {
                     Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                         Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -255,8 +255,10 @@ fun StormFacts(s: Storm, units: Units) {
 }
 
 fun openLink(context: Context, url: String) {
+    val uri = Uri.parse(url)
+    if (uri.scheme != "https" && uri.scheme != "http") return // links come from the feeds: web pages only
     try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (e: ActivityNotFoundException) {
         // No browser; nothing more we can do.
     }

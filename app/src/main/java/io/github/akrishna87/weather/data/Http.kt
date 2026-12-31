@@ -15,12 +15,12 @@ import java.util.Locale
 
 /** Plain HTTPS GETs. Every source used here is free and needs no key, only a polite User-Agent. */
 object Http {
-    const val USER_AGENT = "Vaanilai/1.0 (+https://github.com/Akrishna87/Akrishna87)"
+    const val USER_AGENT = "Vaanilai/1.0 (+https://github.com/Akrishna87/vaanilai)"
 
     /** Open-Meteo's free tier refuses too many requests at once, so at most this many run together. */
     private val openMeteoSlots = Semaphore(2)
 
-    /** GET with a retry or two when the server says "too many requests" or is slow to answer. */
+    /** GET with a retry or two when the server is busy, briefly down or slow to answer. */
     suspend fun get(url: String, accept: String = "application/json", timeoutMs: Int = 20_000): String {
         val limited = "open-meteo.com" in url
         var attempt = 0
@@ -28,7 +28,8 @@ object Http {
             try {
                 return if (limited) openMeteoSlots.withPermit { fetch(url, accept, timeoutMs) } else fetch(url, accept, timeoutMs)
             } catch (e: Exception) {
-                val retry = (e is HttpException && e.code == 429 && attempt < 3) || (e is SocketTimeoutException && attempt < 1)
+                val busy = e is HttpException && (e.code == 429 || e.code in 502..504)
+                val retry = (busy && attempt < 3) || (e is SocketTimeoutException && attempt < 1)
                 if (!retry) throw e
                 attempt++
                 delay(1_500L * attempt)

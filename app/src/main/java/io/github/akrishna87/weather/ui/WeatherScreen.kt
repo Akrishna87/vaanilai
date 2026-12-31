@@ -196,7 +196,7 @@ fun WeatherScreen(vm: WeatherViewModel, onOpenStorms: () -> Unit = {}) {
                         WorldwideStormsCard(storms.storms.map { it.name }, onOpenStorms)
                     }
                 }
-                items(state.alerts, key = { "alert-" + it.title + it.headline }) { AlertCard(it) }
+                items(state.alerts, key = { "alert-" + it.id }) { AlertCard(it) }
                 state.error?.let { err -> item { ErrorCard(err) { vm.refreshWeather() } } }
 
                 if (f != null) {

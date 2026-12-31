@@ -57,6 +57,8 @@ data class StormsState(
     val loading: Boolean = false,
     val storms: List<Storm> = emptyList(),
     val error: String? = null,
+    /** GDACS failed but another feed answered: the list may be incomplete. */
+    val warning: String? = null,
     val updatedAt: Long = 0,
 )
 
@@ -138,6 +140,8 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
     private var stormsJob: Job? = null
     private var windJob: Job? = null
     private var searchJob: Job? = null
+    private var lastGdacs = emptyList<Storm>()
+    private var lastNhc = emptyList<Storm>()
     private var windRequest: GeoBox? = null
     private var weatherFor: Place? = null
 
@@ -161,6 +165,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         val recent = (listOf(p) + _recent.value.filterNot { it.lat == p.lat && it.lon == p.lon }).take(8)
         prefs.recent = recent
         _recent.value = recent
+        searchJob?.cancel()
         _search.value = SearchState()
         refreshWeather()
     }
@@ -219,7 +224,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
     /** Fetches the storms again if the last try failed (say the phone was offline) or is old. */
     fun refreshStormsIfNeeded() {
         val s = _storms.value
-        if (!s.loading && (s.error != null || System.currentTimeMillis() - s.updatedAt > 5 * 60_000)) refreshStorms()
+        if (!s.loading && (s.error != null || s.warning != null || System.currentTimeMillis() - s.updatedAt > 5 * 60_000)) refreshStorms()
     }
 
     fun refreshWeather() {
@@ -230,33 +235,34 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         weatherFor = p
         weatherJob = viewModelScope.launch {
             val jobs = mutableListOf<Job>()
-            fun reading(r: Reading?) {
-                if (r != null && r.hasData) _weather.update { it.copy(readings = it.readings + (r.sourceId to r)) }
+            // A source that fails drops out, so old figures aren't shown as what it says now.
+            fun reading(id: String, r: Reading?) = _weather.update {
+                it.copy(readings = if (r?.hasData == true) it.readings + (id to r) else it.readings - id)
             }
 
             jobs += launch {
                 val f = tracked("open-meteo", "Open-Meteo forecast", "Now, hourly and 7-day forecast") { OpenMeteo.forecast(p) }
                 _weather.update {
-                    it.copy(forecast = f, error = if (f == null) "Couldn't load the forecast. Check your connection." else null)
+                    it.copy(forecast = f ?: it.forecast, error = if (f == null) "Couldn't load the forecast. Check your connection." else null)
                 }
-                reading(f?.now)
+                reading("open-meteo", f?.now)
             }
             jobs += launch {
                 val all = tracked("models", "Open-Meteo global models", OpenMeteo.MODELS.joinToString(", ") { it.name }) {
                     OpenMeteo.modelReadings(p)
                 }
-                all?.forEach(::reading)
+                OpenMeteo.MODELS.forEach { m -> reading(m.id, all?.firstOrNull { it.sourceId == m.id }) }
                 val missing = all?.filterNot { it.hasData }?.map { it.sourceName }.orEmpty()
                 if (missing.isNotEmpty()) {
                     setStatus(statusOf("models")!!.copy(detail = "No data here from ${missing.joinToString()}"))
                 }
             }
             jobs += launch {
-                reading(tracked("metno", "MET Norway", "Norwegian Meteorological Institute's own forecast") { MetNorway.reading(p) })
+                reading("metno", tracked("metno", "MET Norway", "Norwegian Meteorological Institute's own forecast") { MetNorway.reading(p) })
             }
             jobs += launch {
                 if (p.inUsa) {
-                    reading(tracked("nws", "US National Weather Service", "Official US forecast") { Nws.reading(p) })
+                    reading("nws", tracked("nws", "US National Weather Service", "Official US forecast") { Nws.reading(p) })
                 } else {
                     skip("nws", "US National Weather Service", "Official US forecast", "Only covers the USA")
                 }
@@ -264,7 +270,7 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
             jobs += launch {
                 if (p.inUsa) {
                     val a = tracked("nws-alerts", "NWS alerts", "Official US watches and warnings") { Nws.alerts(p) }
-                    _weather.update { it.copy(alerts = a.orEmpty()) }
+                    _weather.update { it.copy(alerts = a ?: it.alerts) }
                 } else {
                     skip("nws-alerts", "NWS alerts", "Official US watches and warnings", "Only covers the USA")
                 }
@@ -295,12 +301,18 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
             val n = async { tracked("nhc", "NOAA National Hurricane Center", "Atlantic & East/Central Pacific storms") { StormFeeds.nhc() } }
             val gs = g.await()
             val ns = n.await()
-            val merged = StormFeeds.merge(gs.orEmpty(), ns.orEmpty())
+            // A feed that fails keeps its last storms, so a brief outage doesn't make a cyclone vanish.
+            if (gs != null) lastGdacs = gs
+            if (ns != null) lastNhc = ns
+            val tracks = _storms.value.storms.associate { it.key to it.track }
+            val merged = StormFeeds.merge(lastGdacs, lastNhc).map { it.copy(track = tracks[it.key]) }
+            val failed = gs == null && ns == null
             _storms.value = StormsState(
                 loading = false,
                 storms = merged,
-                error = if (gs == null && ns == null) "Couldn't reach the storm feeds. Check your connection." else null,
-                updatedAt = System.currentTimeMillis(),
+                error = if (failed) "Couldn't reach the storm feeds. Check your connection." else null,
+                warning = if (gs == null && !failed) "Couldn't reach GDACS, the worldwide storm feed, so some storms may be missing or out of date." else null,
+                updatedAt = if (failed) _storms.value.updatedAt else System.currentTimeMillis(),
             )
             // Then fill in each storm's track.
             val withTracks = merged.map { s ->
@@ -339,7 +351,8 @@ class WeatherViewModel(app: Application) : AndroidViewModel(app) {
         val have = _wind.value.field
         val wantSpacing = view.lonSpan / 9
         val fine = have != null && have.spacingDeg <= wantSpacing * 2.2 && have.spacingDeg >= wantSpacing / 3
-        if (!force && have != null && fine && have.box.covers(view)) return
+        val fresh = have != null && System.currentTimeMillis() - have.times[0] < 3 * 3_600_000
+        if (!force && have != null && fresh && fine && have.box.covers(view)) return
         if (!force && _wind.value.loading && windRequest?.covers(view) == true) return
 
         // Fetch a bit more than is on screen so small pans don't need a new grid.

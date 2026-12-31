@@ -1,6 +1,7 @@
 package io.github.akrishna87.weather.data
 
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -23,7 +24,7 @@ data class Place(
 
     /** The US National Weather Service only covers the USA and its territories. */
     val inUsa: Boolean
-        get() = countryCode.equals("US", true) ||
+        get() = countryCode.uppercase(Locale.ROOT) in NWS_COUNTRIES ||
             (countryCode.isBlank() && lat in 17.0..72.0 && lon in -180.0..-64.0)
 
     fun toJson(): String = JSONObject()
@@ -32,6 +33,9 @@ data class Place(
         .toString()
 
     companion object {
+        /** The USA and the territories the NWS forecasts for, which have country codes of their own. */
+        private val NWS_COUNTRIES = setOf("US", "PR", "VI", "GU", "MP", "AS")
+
         fun fromJson(s: String): Place? = runCatching {
             val o = JSONObject(s)
             Place(
@@ -118,6 +122,7 @@ data class AirQuality(
 data class Marine(val waveM: Double?, val waveFromDeg: Double?, val wavePeriodS: Double?, val swellM: Double?)
 
 data class Alert(
+    val id: String,
     val title: String,
     val severity: String,
     val headline: String,
@@ -189,7 +194,7 @@ fun categoryFor(kmh: Double): Int = when {
 
 /** The ocean basin a storm is in, roughly as the warning centres divide them. */
 fun basinOf(lat: Double, lonIn: Double): String {
-    val lon = ((lonIn + 540) % 360) - 180
+    val lon = normLon(lonIn)
     return if (lat >= 0) when {
         lon < -140 -> "Central Pacific"
         lon < -100 || (lon < -80 && lat < 15) -> "East Pacific"

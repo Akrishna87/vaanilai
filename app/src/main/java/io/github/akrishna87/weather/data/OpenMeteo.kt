@@ -215,10 +215,10 @@ object OpenMeteo {
                 region = r.str("admin1") ?: "",
                 country = r.str("country") ?: "",
                 countryCode = r.str("country_code") ?: "",
-                lat = r.optDouble("latitude"),
-                lon = r.optDouble("longitude"),
+                lat = r.dbl("latitude") ?: return@mapNotNull null,
+                lon = r.dbl("longitude") ?: return@mapNotNull null,
             )
-        }
+        }.distinctBy { Triple(it.lat, it.lon, it.name) } // the list on screen needs unique entries
     }
 
     /**
@@ -247,6 +247,7 @@ object OpenMeteo {
             require(arr.length() == nx * ny) { "Wind data came back for ${arr.length()} of ${nx * ny} points" }
             val first = arr.getJSONObject(0).getJSONObject("hourly").getJSONArray("time")
             val nt = first.length()
+            require(nt > 0) { "Wind data came back empty" }
             val times = LongArray(nt) { first.getLong(it) * 1000 }
             val n = nx * ny
             val u = Array(nt) { FloatArray(n) }
@@ -278,7 +279,8 @@ object OpenMeteo {
     }
 }
 
-fun normLon(lon: Double): Double = ((lon + 540) % 360) - 180
+/** [lon] brought into -180..180, however many times the map has been dragged round the world. */
+fun normLon(lon: Double): Double = (lon + 180).mod(360.0) - 180
 
 /** A lat/lon rectangle. [west] < [east], and either may run past ±180 when the box crosses the date line. */
 data class GeoBox(val west: Double, val south: Double, val east: Double, val north: Double) {

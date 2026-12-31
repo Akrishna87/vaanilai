@@ -73,6 +73,7 @@ import io.github.akrishna87.weather.data.Units
 import io.github.akrishna87.weather.data.WindField
 import io.github.akrishna87.weather.data.WorldOutline
 import io.github.akrishna87.weather.data.degToCompass
+import io.github.akrishna87.weather.data.normLon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -256,7 +257,7 @@ fun WindMapScreen(vm: WeatherViewModel) {
             probe?.let { (ll, w) ->
                 MapPill {
                     Text(
-                        "%.1f°%s %.1f°%s · ".format(abs(ll.lat), if (ll.lat >= 0) "N" else "S", abs(normLonDisplay(ll.lon)), if (normLonDisplay(ll.lon) >= 0) "E" else "W") +
+                        "%.1f°%s %.1f°%s · ".format(abs(ll.lat), if (ll.lat >= 0) "N" else "S", abs(normLon(ll.lon)), if (normLon(ll.lon) >= 0) "E" else "W") +
                             if (w == null) "no wind data here" else {
                                 val from = (Math.toDegrees(kotlin.math.atan2(-w[0].toDouble(), -w[1].toDouble())) + 360) % 360
                                 "${units.wind(w[2].toDouble())} from the ${degToCompass(from)}"
@@ -265,8 +266,8 @@ fun WindMapScreen(vm: WeatherViewModel) {
                     IconButton(onClick = { probe = null }, modifier = Modifier.size(24.dp)) { Icon(Icons.Outlined.Close, "Close", Modifier.size(16.dp)) }
                 }
             }
-            if (cam.showStorms && !stormsState.loading && stormsState.error == null && stormsState.storms.isEmpty()) {
-                MapPill { Text("No named storms are active anywhere right now") }
+            if (cam.showStorms && !stormsState.loading && stormsState.storms.isEmpty()) {
+                MapPill { Text(stormsState.error ?: stormsState.warning ?: "No named storms are active anywhere right now") }
             }
         }
 
@@ -419,8 +420,6 @@ private fun toLatLon(p: Offset, cam: MapCamera, size: IntSize) =
 
 private fun hourIndex(cam: MapCamera, f: WindField): Int =
     if (cam.hour < 0 || cam.hour >= f.times.size) f.nowIndex() else cam.hour
-
-private fun normLonDisplay(lon: Double) = ((lon + 540) % 360) - 180
 
 /** The world copies (in multiples of 360°) that overlap the view, so the map wraps around the date line. */
 private fun copies(view: GeoBox): IntRange =

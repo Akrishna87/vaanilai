@@ -61,6 +61,7 @@ object Nws {
         return (0 until features.length()).mapNotNull { i ->
             val p = features.optJSONObject(i)?.optJSONObject("properties") ?: return@mapNotNull null
             Alert(
+                id = p.str("id") ?: "alert-$i",
                 title = p.str("event") ?: "Weather alert",
                 severity = p.str("severity") ?: "",
                 headline = p.str("headline") ?: "",
@@ -68,7 +69,7 @@ object Nws {
                 sender = p.str("senderName") ?: "National Weather Service",
                 ends = p.str("ends") ?: p.str("expires"),
             )
-        }
+        }.distinctBy { it.id }
     }
 
     /** "10 mph" or "5 to 15 mph": the higher figure. */
